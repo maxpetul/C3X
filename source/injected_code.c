@@ -17,6 +17,9 @@ struct injected_state * is = ADDR_INJECTED_STATE;
 #define VirtualProtect is->VirtualProtect
 #define VirtualAlloc is->VirtualAlloc
 #define VirtualFree is->VirtualFree
+#define FindFirstFileA is->FindFirstFileA
+#define FindNextFileA is->FindNextFileA
+#define FindClose is->FindClose
 #define FlushInstructionCache is->FlushInstructionCache
 #define CloseHandle is->CloseHandle
 #define CreateFileA is->CreateFileA
@@ -20532,6 +20535,9 @@ patch_init_floating_point ()
 	VirtualProtect            = (void *)(*p_GetProcAddress) (is->kernel32, "VirtualProtect");
 	VirtualAlloc              = (void *)(*p_GetProcAddress) (is->kernel32, "VirtualAlloc");
 	VirtualFree               = (void *)(*p_GetProcAddress) (is->kernel32, "VirtualFree");
+	FindFirstFileA            = (void *)(*p_GetProcAddress) (is->kernel32, "FindFirstFileA");
+	FindNextFileA             = (void *)(*p_GetProcAddress) (is->kernel32, "FindNextFileA");
+	FindClose                 = (void *)(*p_GetProcAddress) (is->kernel32, "FindClose");
 	FlushInstructionCache     = (void *)(*p_GetProcAddress) (is->kernel32, "FlushInstructionCache");
 	CloseHandle               = (void *)(*p_GetProcAddress) (is->kernel32, "CloseHandle");
 	CreateFileA               = (void *)(*p_GetProcAddress) (is->kernel32, "CreateFileA");

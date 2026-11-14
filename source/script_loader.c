@@ -679,9 +679,33 @@ load_scripts (void)
 		memcpy (api[n].destination, &address, sizeof address);
 	}
 
-	// Start with the one example script; discovery and dependency ordering can follow later.
-	snprintf (path, sizeof path, "%s\\Scripts\\Disorder Warning", is->mod_rel_dir);
-	load_one_script (&compiler, path);
+	snprintf (path, sizeof path, "%s\\Scripts\\*", is->mod_rel_dir);
+	WIN32_FIND_DATAA entry;
+	HANDLE search = FindFirstFileA (path, &entry);
+	if (search == INVALID_HANDLE_VALUE) {
+		DWORD reason = GetLastError ();
+		if ((reason != ERROR_PATH_NOT_FOUND) && (reason != ERROR_FILE_NOT_FOUND))
+			error = "Could not list the Scripts directory.";
+		goto done;
+	}
+
+	do {
+		if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+		    (0 == strcmp (entry.cFileName, ".")) || (0 == strcmp (entry.cFileName, "..")))
+			continue;
+
+		int len = snprintf (path, sizeof path, "%s\\Scripts\\%s", is->mod_rel_dir, entry.cFileName);
+		if ((len < 0) || (len + sizeof "\\civ_prog_objects.csv" > sizeof path)) {
+			pop_up_in_game_warning ("Skipping a script because its directory path is too long.");
+			continue;
+		}
+
+		load_one_script (&compiler, path);
+	} while (FindNextFileA (search, &entry));
+
+	if (GetLastError () != ERROR_NO_MORE_FILES)
+		error = "Could not finish listing the Scripts directory.";
+	FindClose (search);
 
 done:
 
