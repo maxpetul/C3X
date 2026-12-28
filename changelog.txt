@@ -1,4 +1,5 @@
 * RELEASE 28
+- Fix sound effects looping forever on their last 1 to 2 seconds when running under Wine (option patch_sound_looping_bug, enabled by default)
 - Show odds to win combat and odds to do damage bombarding
   - Main option combat_win_rate_display_mode can be set to off, compact, or detailed. Detailed mode includes combat counter factors.
   - Related option persist_combat_win_rate_display controls whether the background box is hidden when empty

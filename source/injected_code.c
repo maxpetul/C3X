@@ -20354,6 +20354,7 @@ patch_init_floating_point ()
 		{"patch_failure_to_find_new_city_build"                  , true , offsetof (struct c3x_config, patch_failure_to_find_new_city_build)},
 		{"patch_passengers_out_of_order_on_menu"                 , true , offsetof (struct c3x_config, patch_passengers_out_of_order_on_menu)},
 		{"patch_reconed_area_persisting_for_destroyed_units"     , true , offsetof (struct c3x_config, patch_reconed_area_persisting_for_destroyed_units)},
+		{"patch_sound_looping_bug"                               , true , offsetof (struct c3x_config, patch_sound_looping_bug)},
 		{"delete_off_map_ai_units"                               , true , offsetof (struct c3x_config, delete_off_map_ai_units)},
 		{"fix_overlapping_specialist_yield_icons"                , true , offsetof (struct c3x_config, fix_overlapping_specialist_yield_icons)},
 		{"prevent_autorazing"                                    , false, offsetof (struct c3x_config, prevent_autorazing)},
@@ -24505,6 +24506,103 @@ append_improv_id_to_list (struct improv_id_list * list, int id)
 	list->count += 1;
 }
 
+// The WAV mixer in sound.dll only sets its "sound finished" flag when the number of bytes consumed equals the total size of the WAV data. Under
+// Wine, streaming WAV files can stop 4 bytes short of the end, so the flag is never set and the sound loops forever on its last 1 or 2 seconds.
+// These are the original 22-byte end-of-stream check and its replacement. The patched version accepts up to 4 remaining bytes as the end of the
+// sound, which is less than 0.1 ms of audio.
+static byte const sound_dll_eof_check_original[] = {
+	0x8B, 0x93, 0x70, 0x01, 0x00, 0x00, // mov edx, [ebx+0x170] (bytes consumed)
+	0x2B, 0x93, 0x78, 0x01, 0x00, 0x00, // sub edx, [ebx+0x178] (total data size)
+	0x75, 0x08,                         // jne +8 (skip setting the finished flag if not equal)
+	0x8B, 0x43, 0x58,                   // mov eax, [ebx+0x58]
+	0x0C, 0x20,                         // or al, 0x20
+	0x89, 0x43, 0x58,                   // mov [ebx+0x58], eax
+};
+
+static byte const sound_dll_eof_check_patched[] = {
+	0x8B, 0x93, 0x70, 0x01, 0x00, 0x00,
+	0x2B, 0x93, 0x78, 0x01, 0x00, 0x00,
+	0x83, 0xFA, 0xFC,                   // cmp edx, -4
+	0x7C, 0x04,                         // jl +4 (skip setting the finished flag if more than 4 bytes remain)
+	0x83, 0x4B, 0x58, 0x20,             // or dword ptr [ebx+0x58], 0x20
+	0x90,                               // nop
+};
+
+// Patches the end-of-stream check of the WAV mixer in sound.dll. The patch is applied in memory so that no game files are modified. It is idempotent:
+// if the module is already patched, it does nothing. When enabled is false, the original code is restored if it was patched. Returns true if
+// sound.dll was found and is in the requested state.
+bool
+patch_sound_dll_eof_check (HMODULE sound_module, bool enabled)
+{
+	if (sound_module == NULL)
+		return false;
+
+	byte * base = (byte *)sound_module;
+	IMAGE_DOS_HEADER * dos_header = (IMAGE_DOS_HEADER *)base;
+	if (dos_header->e_magic != IMAGE_DOS_SIGNATURE)
+		return false;
+	IMAGE_NT_HEADERS * nt_headers = (IMAGE_NT_HEADERS *)(base + dos_header->e_lfanew);
+	if (nt_headers->Signature != IMAGE_NT_SIGNATURE)
+		return false;
+
+	byte * original_match = NULL;
+	byte * patched_match = NULL;
+	int count_original = 0;
+	int count_patched = 0;
+
+	IMAGE_SECTION_HEADER * section = IMAGE_FIRST_SECTION (nt_headers);
+	for (int n = 0; n < nt_headers->FileHeader.NumberOfSections; n++, section++) {
+		if (! (section->Characteristics & IMAGE_SCN_MEM_EXECUTE))
+			continue;
+		byte * start = base + section->VirtualAddress;
+		DWORD size = section->Misc.VirtualSize;
+		if (size < sizeof sound_dll_eof_check_original)
+			continue;
+		for (DWORD i = 0; i + sizeof sound_dll_eof_check_original <= size; i++) {
+			if (start[i] != sound_dll_eof_check_original[0])
+				continue;
+			if (memcmp (start + i, sound_dll_eof_check_original, sizeof sound_dll_eof_check_original) == 0) {
+				original_match = start + i;
+				count_original++;
+			} else if (memcmp (start + i, sound_dll_eof_check_patched, sizeof sound_dll_eof_check_patched) == 0) {
+				patched_match = start + i;
+				count_patched++;
+			}
+		}
+	}
+
+	if ((count_patched == 1) && (count_original == 0)) {
+		if (enabled)
+			return true;
+		WITH_MEM_PROTECTION (patched_match, sizeof sound_dll_eof_check_original, PAGE_EXECUTE_READWRITE) {
+			memcpy (patched_match, sound_dll_eof_check_original, sizeof sound_dll_eof_check_original);
+		}
+		return true;
+	}
+	if ((count_original == 1) && (count_patched == 0)) {
+		if (! enabled)
+			return true;
+		WITH_MEM_PROTECTION (original_match, sizeof sound_dll_eof_check_original, PAGE_EXECUTE_READWRITE) {
+			memcpy (original_match, sound_dll_eof_check_patched, sizeof sound_dll_eof_check_patched);
+		}
+		return true;
+	}
+	return false;
+}
+
+// Applies the sound.dll WAV looping fix when running under Wine. The game loads sound.dll dynamically during startup, so the module is already in
+// memory by the time this runs at scenario load. Only streaming WAV files are affected by the patch.
+void
+apply_sound_dll_fix (struct c3x_config const * cfg)
+{
+	if (! is->running_on_wine)
+		return;
+	HMODULE sound_module = (*p_GetModuleHandleA) ("sound.dll");
+	if (sound_module == NULL)
+		return;
+	patch_sound_dll_eof_check (sound_module, cfg->patch_sound_looping_bug);
+}
+
 unsigned __fastcall
 patch_load_scenario (BIC * this, int edx, char * param_1, unsigned * param_2)
 {
@@ -24561,6 +24659,9 @@ patch_load_scenario (BIC * this, int edx, char * param_1, unsigned * param_2)
 	}
 	load_config ("custom.c3x_config.ini", 1);
 	apply_machine_code_edits (&is->current_config, false);
+
+	// Patch the WAV mixer in sound.dll on Wine so that streaming WAV files do not loop forever on their last 1 or 2 seconds.
+	apply_sound_dll_fix (&is->current_config);
 
 	if (is->current_config.enable_districts || is->current_config.enable_natural_wonders) {
 		reset_district_state (true);
